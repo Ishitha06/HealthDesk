@@ -10,7 +10,9 @@ import java.time.LocalDateTime;
 
 /**
  * Central interface for E2 to access E1 MemQueue.
+ *
  * Manages patient records, department queues and counter assignment.
+ * E2 coordinates durable persistence through E3.
  */
 public class MemQueue {
 
@@ -20,9 +22,6 @@ public class MemQueue {
     private final LRUCache<String, PatientRecord> patientCache;
     private final CustomHashMap<String, QueueRecord> queueMap;
     private final CustomHashMap<String, Integer> counterIndexes;
-
-    // Temporary token-to-patient lookup.
-    // E3 integration will handle patients evicted from the LRU cache.
     private final CustomHashMap<String, String> tokenToPatientId;
 
     private final int counterCount;
@@ -88,8 +87,6 @@ public class MemQueue {
         queue.setWaitingCount(queue.getWaitingCount() + 1);
 
         patientCache.put(patientId, patient);
-
-        // Maintain token-to-patient mapping for NEXT_TOKEN.
         tokenToPatientId.put(token, patientId);
 
         return patient;
@@ -98,6 +95,8 @@ public class MemQueue {
     /**
      * Advances the serving token and updates the corresponding
      * patient status if that patient is still present in the LRU cache.
+     *
+     * E2 must coordinate updates for patients that have been evicted.
      */
     public QueueRecord advanceServingToken(String department) {
 
@@ -196,6 +195,124 @@ public class MemQueue {
         }
 
         patientCache.put(patientId, patient);
+    }
+
+    /**
+     * Restores a patient from E2's recovered or durable state.
+     *
+     * The normal LRU policy is preserved. If the cache is full,
+     * its least recently used record will be evicted.
+     */
+    public void restorePatient(PatientRecord patient) {
+
+        if (patient == null) {
+            throw new IllegalArgumentException(
+                    "Patient cannot be null"
+            );
+        }
+
+        patientCache.put(patient.getPatientID(), patient);
+
+        tokenToPatientId.put(
+                patient.getToken(),
+                patient.getPatientID()
+        );
+    }
+
+    /**
+     * Applies a patient record after E3 has durably committed it.
+     *
+     * If cacheIfMissing is false, an evicted patient is not
+     * reinserted into the LRU cache.
+     */
+    public void applyCommittedPatient(
+            PatientRecord patient,
+            boolean cacheIfMissing) {
+
+        if (patient == null) {
+            throw new IllegalArgumentException(
+                    "Patient cannot be null"
+            );
+        }
+
+        PatientRecord cached = patientCache.get(
+                patient.getPatientID()
+        );
+
+        if (cached != null || cacheIfMissing) {
+            patientCache.put(
+                    patient.getPatientID(),
+                    patient
+            );
+        }
+
+        tokenToPatientId.put(
+                patient.getToken(),
+                patient.getPatientID()
+        );
+    }
+
+    /**
+     * Removes a patient from the in-memory cache after E3
+     * has durably committed the updated state.
+     *
+     * The token mapping is also removed, even if the patient
+     * was previously evicted from the LRU cache.
+     */
+    public boolean deletePatient(String patientId, String token) {
+
+        validateText(patientId, "Patient ID");
+        validateText(token, "Patient token");
+
+        patientCache.remove(patientId);
+        tokenToPatientId.remove(token);
+
+        return true;
+    }
+
+    /**
+     * Restores a department queue from recovered state.
+     */
+    public void restoreQueue(QueueRecord queue) {
+
+        if (queue == null) {
+            throw new IllegalArgumentException(
+                    "Queue cannot be null"
+            );
+        }
+
+        queueMap.put(
+                getQueueId(queue.getQueueId()),
+                queue
+        );
+    }
+
+    /**
+     * Restores the next round-robin counter assignment index.
+     *
+     * The index is maintained separately for each department.
+     */
+    public void restoreCounterIndex(String department, int nextIndex) {
+
+        validateText(department, "Department");
+
+        if (nextIndex < 0) {
+            throw new IllegalArgumentException(
+                    "Counter index cannot be negative"
+            );
+        }
+
+        counterIndexes.put(
+                department.toUpperCase(),
+                nextIndex
+        );
+    }
+
+    /**
+     * Returns the configured number of counters.
+     */
+    public int getCounterCount() {
+        return counterCount;
     }
 
     /**

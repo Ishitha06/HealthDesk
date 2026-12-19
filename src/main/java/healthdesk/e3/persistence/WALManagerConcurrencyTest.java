@@ -18,7 +18,7 @@ public class WALManagerConcurrencyTest {
 
     public static void main(String[] args) throws Exception {
 
-        Path testPath = Path.of("data", "concurrent-test-wal.log");
+        Path testPath = Path.of("data", "concurrent-test-wal-2.log");
         Files.deleteIfExists(testPath);
 
         // One shared LSNManager and WALManager for all counters.

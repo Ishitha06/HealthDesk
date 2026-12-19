@@ -3,6 +3,8 @@ package healthdesk.e2.processing;
 
 import healthdesk.e1.MemQueue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.List;
@@ -18,14 +20,26 @@ public class ConcurrentRegistrationTest {
 
     public static void main(String[] args) throws Exception {
 
+        Path testDirectory =
+                Files.createTempDirectory("healthdesk-concurrent-registration-");
+
+        Path walPath = testDirectory.resolve("wal.log");
+        Path snapshotDirectory = testDirectory.resolve("snapshots");
+
         MemQueue memQueue = new MemQueue(2000, 3);
 
         ConcurrencyManager concurrencyManager =
                 new ConcurrencyManager();
 
-        // All threads share the same processor and MemQueue.
+        PersistenceCoordinator persistenceCoordinator =
+                new PersistenceCoordinator(walPath, snapshotDirectory);
+
         RequestProcessor processor =
-                new RequestProcessor(concurrencyManager, memQueue);
+                new RequestProcessor(
+                        concurrencyManager,
+                        memQueue,
+                        persistenceCoordinator
+                );
 
         ExecutorService executor =
                 Executors.newFixedThreadPool(THREAD_COUNT);
@@ -50,7 +64,6 @@ public class ConcurrentRegistrationTest {
 
         try {
 
-            // Submit all registration tasks.
             for (int thread = 0; thread < THREAD_COUNT; thread++) {
 
                 final int threadNumber = thread;
@@ -80,11 +93,9 @@ public class ConcurrentRegistrationTest {
                 }
             }
 
-            // Release all tasks together.
             System.out.println("\nStarting concurrent requests...");
             startSignal.countDown();
 
-            // Collect results.
             for (Future<String> future : results) {
 
                 String response = future.get();
@@ -108,46 +119,38 @@ public class ConcurrentRegistrationTest {
             }
 
             System.out.println("\n===== RESULTS =====");
-
             System.out.println(
-                    "Successful registrations: "
-                            + successfulRegistrations
-            );
-
+                    "Successful registrations: " + successfulRegistrations);
             System.out.println(
-                    "Failed registrations: "
-                            + failedRegistrations
-            );
-
+                    "Failed registrations: " + failedRegistrations);
             System.out.println(
-                    "Unique tokens generated: "
-                            + generatedTokens.size()
-            );
+                    "Unique tokens generated: " + generatedTokens.size());
 
-            // Verify final queue state.
             System.out.println("\n===== FINAL QUEUE STATUS =====");
 
-            System.out.println(
-                    processor.process("STATUS|General")
-            );
+            String queueStatus = processor.process("STATUS|General");
+            System.out.println(queueStatus);
 
-            // Verify expected results.
+            boolean correctQueueState =
+                    queueStatus.contains("Last issued token: 1000")
+                            && queueStatus.contains("Waiting count: 1000");
+
             boolean passed =
                     successfulRegistrations == 1000
                             && failedRegistrations == 0
-                            && generatedTokens.size() == 1000;
+                            && generatedTokens.size() == 1000
+                            && correctQueueState;
 
             System.out.println("\n===== TEST RESULT =====");
 
             if (passed) {
                 System.out.println(
                         "PASS: All 1000 registrations succeeded "
-                                + "with unique tokens."
-                );
+                                + "with unique tokens and correct queue state.");
             } else {
                 System.out.println(
-                        "FAIL: Concurrency requirements not satisfied."
-                );
+                        "FAIL: Concurrency requirements not satisfied.");
+                System.exit(1);
             }
 
         } finally {
