@@ -31,3 +31,11 @@ build/
 
 ### VS Code ###
 .vscode/
+
+.idea/
+
+# HealthDesk runtime persistence and test data
+data/
+
+# Log files
+*.log
